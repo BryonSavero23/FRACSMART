@@ -16,6 +16,7 @@ import { supabase } from '../lib/supabase';
 import type { Session, SessionAnswer, TestQuestion, TestSession, TestAnswer } from '../lib/supabase';
 import type { MisconceptionType } from '../lib/misconceptionTypes';
 import { MISCONCEPTION_LABELS, MISCONCEPTION_TYPES_LIST, MISCONCEPTION_COLORS, MISCONCEPTION_ORDER } from '../lib/misconceptionTypes';
+import { buildMisconceptionProfile } from '../lib/misconceptionProfile';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -359,22 +360,37 @@ function StudentPanel({ student, note, onNoteChange, onClose, studentAnswers, te
                 Misconception Breakdown
               </h4>
               <div className="space-y-2.5 mb-6">
-                {MISCONCEPTION_TYPES_LIST.map(mt => {
-                  const count = student.misconceptionCounts[mt.key];
-                  return (
-                    <div key={mt.key} className="flex items-center gap-3">
-                      <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: mt.color }} />
-                      <span className="text-xs text-gray-600 flex-1 truncate">{mt.label}</span>
-                      <div className="w-16 h-1.5 bg-gray-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full rounded-full transition-all"
-                          style={{ width: `${Math.min(100, (count / 5) * 100)}%`, backgroundColor: mt.color }}
-                        />
+                {(() => {
+                  const profile = buildMisconceptionProfile(student.misconceptionCounts);
+                  return MISCONCEPTION_TYPES_LIST.map(mt => {
+                    const count = student.misconceptionCounts[mt.key];
+                    const level = count > 0 ? profile[mt.key] : undefined;
+                    return (
+                      <div key={mt.key} className="flex items-center gap-3">
+                        <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: mt.color }} />
+                        <span className="text-xs text-gray-600 flex-1 truncate">{mt.label}</span>
+                        <div className="w-16 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{ width: `${Math.min(100, (count / 5) * 100)}%`, backgroundColor: mt.color }}
+                          />
+                        </div>
+                        <span className="text-xs font-bold text-gray-600 w-3 text-right">{count}</span>
+                        {level ? (
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded w-8 text-center ${
+                            level === 'high' ? 'bg-red-100 text-red-600' :
+                            level === 'medium' ? 'bg-orange-100 text-orange-600' :
+                            'bg-yellow-50 text-yellow-600'
+                          }`}>
+                            {level === 'high' ? 'High' : level === 'medium' ? 'Med' : 'Low'}
+                          </span>
+                        ) : (
+                          <span className="w-8" />
+                        )}
                       </div>
-                      <span className="text-xs font-bold text-gray-600 w-3 text-right">{count}</span>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
 
               {/* Per-question breakdown */}
