@@ -4,7 +4,7 @@ import {
   Calculator, Download, X, ChevronUp, ChevronDown,
   AlertTriangle, TrendingUp, Star, FileText,
   Brain, Loader2, Activity, Trophy, Target, Calendar,
-  CheckCircle, XCircle,
+  CheckCircle, XCircle, ArrowRight, Clock,
 } from 'lucide-react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -13,13 +13,13 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { MockStudent } from '../data/mockTeacherData';
 import { supabase } from '../lib/supabase';
-import type { Session, SessionAnswer, TestQuestion } from '../lib/supabase';
+import type { Session, SessionAnswer, TestQuestion, TestSession, TestAnswer } from '../lib/supabase';
 import type { MisconceptionType } from '../lib/misconceptionTypes';
-import { MISCONCEPTION_LABELS, MISCONCEPTION_TYPES_LIST, MISCONCEPTION_COLORS } from '../lib/misconceptionTypes';
+import { MISCONCEPTION_LABELS, MISCONCEPTION_TYPES_LIST, MISCONCEPTION_COLORS, MISCONCEPTION_ORDER } from '../lib/misconceptionTypes';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
-type Tab = 'overview' | 'heatmap' | 'practice';
+type Tab = 'overview' | 'heatmap' | 'practice' | 'report';
 
 function getStatus(pre: number, post: number): MockStudent['status'] {
   if (pre === 0 && post === 0) return 'Not Started';
@@ -93,6 +93,7 @@ function TeacherSidebar({ activeTab, setActiveTab, onLogout, teacherName }: Teac
     { id: 'overview' as Tab, label: 'Dashboard', icon: LayoutDashboard },
     { id: 'heatmap' as Tab, label: 'Heatmap', icon: BarChart3 },
     { id: 'practice' as Tab, label: "Students' Practice", icon: Activity },
+    { id: 'report' as Tab, label: "Student Report", icon: FileText },
   ];
 
   return (
@@ -843,6 +844,350 @@ function PracticeProgressTab({ students }: PracticeProgressTabProps) {
   );
 }
 
+// ─── Student Report Tab ──────────────────────────────────────────────────────
+
+function formatTimeSec(ms: number): string {
+  const totalSec = Math.round(ms / 1000);
+  const m = Math.floor(totalSec / 60).toString().padStart(2, '0');
+  const s = (totalSec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+interface ReportStatCardProps {
+  icon: React.ReactNode;
+  iconBg: string;
+  title: string;
+  pre: string;
+  post: string;
+  delta: string;
+  deltaPositive: boolean;
+}
+
+function ReportStatCard({ icon, iconBg, title, pre, post, delta, deltaPositive }: ReportStatCardProps) {
+  return (
+    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${iconBg}`}>{icon}</div>
+        <span className="text-sm font-semibold text-gray-500">{title}</span>
+      </div>
+      <div className="flex items-center gap-3">
+        <span className="text-lg font-bold text-gray-400">{pre}</span>
+        <ArrowRight className="w-4 h-4 text-gray-300 flex-shrink-0" />
+        <span className="text-xl font-bold text-gray-800">{post}</span>
+      </div>
+      <span className={`text-xs font-bold ${deltaPositive ? 'text-green-600' : 'text-red-500'}`}>{delta}</span>
+    </div>
+  );
+}
+
+interface StudentReportTabProps {
+  students: MockStudent[];
+}
+
+function StudentReportTab({ students }: StudentReportTabProps) {
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [testData, setTestData] = useState<{
+    preSession: TestSession;
+    postSession: TestSession;
+    preAnswers: TestAnswer[];
+    postAnswers: TestAnswer[];
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const selectedStudent = students.find(s => s.id === selectedId) ?? null;
+
+  useEffect(() => {
+    if (!selectedId) { setTestData(null); return; }
+    setLoading(true);
+    setTestData(null);
+
+    const fetchReport = async () => {
+      const { data: testSessions } = await supabase
+        .from('test_sessions')
+        .select('*')
+        .eq('student_id', selectedId)
+        .in('test_type', ['pre', 'post'])
+        .order('created_at', { ascending: false });
+
+      if (testSessions?.length) {
+        const preSession = testSessions.find((s: TestSession) => s.test_type === 'pre');
+        const postSession = testSessions.find((s: TestSession) => s.test_type === 'post');
+
+        if (preSession && postSession) {
+          const [preAnswersRes, postAnswersRes] = await Promise.all([
+            supabase.from('test_answers').select('*').eq('session_id', preSession.id).order('question_num'),
+            supabase.from('test_answers').select('*').eq('session_id', postSession.id).order('question_num'),
+          ]);
+          setTestData({
+            preSession,
+            postSession,
+            preAnswers: preAnswersRes.data ?? [],
+            postAnswers: postAnswersRes.data ?? [],
+          });
+        }
+      }
+      setLoading(false);
+    };
+
+    fetchReport();
+  }, [selectedId]);
+
+  const totalQ = 8;
+
+  const renderReport = () => {
+    if (!testData) return null;
+    const { preSession, postSession, preAnswers, postAnswers } = testData;
+    const preScore = preSession.score;
+    const postScore = postSession.score;
+    const preAccuracy = Math.round((preScore / totalQ) * 100);
+    const postAccuracy = Math.round((postScore / totalQ) * 100);
+    const scoreDelta = postScore - preScore;
+    const accuracyDelta = postAccuracy - preAccuracy;
+
+    const preTimeMs = preSession.started_at && preSession.completed_at
+      ? new Date(preSession.completed_at).getTime() - new Date(preSession.started_at).getTime()
+      : 0;
+    const postTimeMs = postSession.started_at && postSession.completed_at
+      ? new Date(postSession.completed_at).getTime() - new Date(postSession.started_at).getTime()
+      : 0;
+    const timeDelta = preTimeMs - postTimeMs;
+
+    const counts: Record<string, { pre: number; post: number }> = {};
+    MISCONCEPTION_ORDER.forEach(t => { counts[t] = { pre: 0, post: 0 }; });
+    preAnswers.forEach((a: TestAnswer) => {
+      const mt = a.misconception_type as NonNullable<MisconceptionType> | null;
+      if (mt && mt in counts) counts[mt].pre++;
+    });
+    postAnswers.forEach((a: TestAnswer) => {
+      const mt = a.misconception_type as NonNullable<MisconceptionType> | null;
+      if (mt && mt in counts) counts[mt].post++;
+    });
+
+    const misconceptionRows = MISCONCEPTION_ORDER.map(type => ({
+      type,
+      label: MISCONCEPTION_LABELS[type],
+      color: MISCONCEPTION_COLORS[type],
+      pre: counts[type].pre,
+      post: counts[type].post,
+      improvement: counts[type].pre - counts[type].post,
+    }));
+
+    const chartData = [
+      { name: 'Pre-Test', score: preAccuracy },
+      { name: 'Post-Test', score: postAccuracy },
+    ];
+
+    const improved = scoreDelta > 0;
+    const summaryMessage = improved
+      ? 'Excellent progress! Keep up the great work.'
+      : scoreDelta === 0
+      ? "Keep practicing — they'll improve!"
+      : "Don't give up! Every mistake is a lesson.";
+
+    return (
+      <>
+        <div className="flex items-center gap-3 mb-6">
+          <div className="w-12 h-12 bg-amber-400 rounded-2xl flex items-center justify-center shadow-md">
+            <Trophy className="w-7 h-7 text-white" />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold text-gray-800">Summary of {selectedStudent?.name}'s Progress</h2>
+            <p className="text-gray-500 text-sm">Pre-Test vs Post-Test comparison</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <ReportStatCard
+            icon={<Target className="w-5 h-5 text-white" />}
+            iconBg="bg-indigo-500"
+            title="Score Improvement"
+            pre={`${preScore} / ${totalQ}`}
+            post={`${postScore} / ${totalQ}`}
+            delta={scoreDelta >= 0 ? `+${scoreDelta} points improvement!` : `${scoreDelta} points`}
+            deltaPositive={scoreDelta >= 0}
+          />
+          <ReportStatCard
+            icon={<TrendingUp className="w-5 h-5 text-white" />}
+            iconBg="bg-green-500"
+            title="Accuracy Improvement"
+            pre={`${preAccuracy}%`}
+            post={`${postAccuracy}%`}
+            delta={accuracyDelta >= 0 ? `+${accuracyDelta}% improvement!` : `${accuracyDelta}%`}
+            deltaPositive={accuracyDelta >= 0}
+          />
+          <ReportStatCard
+            icon={<Clock className="w-5 h-5 text-white" />}
+            iconBg="bg-blue-500"
+            title="Time Taken"
+            pre={formatTimeSec(preTimeMs)}
+            post={formatTimeSec(postTimeMs)}
+            delta={timeDelta > 0 ? 'Student is faster!' : timeDelta === 0 ? 'Same speed' : 'Took a bit longer'}
+            deltaPositive={timeDelta >= 0}
+          />
+          <ReportStatCard
+            icon={<CheckCircle className="w-5 h-5 text-white" />}
+            iconBg="bg-amber-500"
+            title="Questions Attempted"
+            pre={`${preAnswers.length} / ${totalQ}`}
+            post={`${postAnswers.length} / ${totalQ}`}
+            delta={preAnswers.length === totalQ && postAnswers.length === totalQ ? 'Great consistency!' : 'Keep going!'}
+            deltaPositive={true}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+            <h3 className="font-bold text-gray-800 mb-1 flex items-center gap-2">
+              <Brain className="w-5 h-5 text-indigo-500" />
+              Misconception Breakdown
+            </h3>
+            <p className="text-gray-400 text-xs mb-4">Number of errors per misconception type</p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-xs text-gray-400 border-b border-gray-100">
+                    <th className="text-left pb-2 font-semibold">Misconception Type</th>
+                    <th className="text-center pb-2 font-semibold w-20">Pre-Test</th>
+                    <th className="text-center pb-2 font-semibold w-20">Post-Test</th>
+                    <th className="text-center pb-2 font-semibold w-24">Improvement</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {misconceptionRows.map(row => (
+                    <tr key={row.type}>
+                      <td className="py-2">
+                        <div className="flex items-center gap-2">
+                          <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: row.color }} />
+                          <span className="text-gray-700 text-xs font-medium">{row.label}</span>
+                        </div>
+                      </td>
+                      <td className="py-2 text-center">
+                        <div className="flex flex-col items-center gap-1">
+                          <span className="font-bold text-gray-700">{row.pre}</span>
+                          {row.pre > 0 && (
+                            <div className="w-12 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                              <div className="h-full rounded-full" style={{ width: `${Math.min(100, (row.pre / 4) * 100)}%`, backgroundColor: row.color }} />
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2 text-center">
+                        <div className="flex flex-col items-center gap-1">
+                          <span className="font-bold text-gray-700">{row.post}</span>
+                          {row.post > 0 && (
+                            <div className="w-12 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                              <div className="h-full rounded-full" style={{ width: `${Math.min(100, (row.post / 4) * 100)}%`, backgroundColor: row.color }} />
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2 text-center">
+                        {row.improvement > 0 && <span className="text-green-600 font-bold text-xs">-{row.improvement} ↓</span>}
+                        {row.improvement < 0 && <span className="text-red-500 font-bold text-xs">+{Math.abs(row.improvement)} ↑</span>}
+                        {row.improvement === 0 && row.pre === 0 && <span className="text-gray-300 text-xs">—</span>}
+                        {row.improvement === 0 && row.pre > 0 && <span className="text-gray-400 font-bold text-xs">0</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-4 flex items-center gap-2 bg-amber-50 rounded-lg px-3 py-2">
+              <Star className="w-4 h-4 text-amber-500 flex-shrink-0" />
+              <p className="text-amber-700 text-xs">Fewer mistakes = better understanding of fractions!</p>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-4">
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 flex-1">
+              <h3 className="font-bold text-gray-800 mb-1 flex items-center gap-2">
+                <TrendingUp className="w-5 h-5 text-green-500" />
+                Performance Improvement
+              </h3>
+              <p className="text-gray-400 text-xs mb-4">Score (%) — Pre-Test vs Post-Test</p>
+              <div className="h-52">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData} barCategoryGap="40%">
+                    <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+                    <XAxis dataKey="name" tick={{ fontSize: 12, fontWeight: 600 }} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
+                    <Tooltip
+                      formatter={(value) => [`${value}%`, 'Score']}
+                      contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                    />
+                    <Bar dataKey="score" radius={[6, 6, 0, 0]}>
+                      {chartData.map((_, index) => (
+                        <Cell key={`cell-${index}`} fill={index === 0 ? '#5C35A0' : '#F5A623'} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div
+              className="rounded-2xl p-5 text-white flex items-center gap-4"
+              style={{ backgroundColor: improved ? '#5C35A0' : '#6b7280' }}
+            >
+              <div className="text-4xl flex-shrink-0">🧠</div>
+              <div>
+                <div className="font-bold flex items-center gap-1 mb-1">
+                  {improved ? 'Excellent Progress!' : 'Keep Practicing!'}
+                  {improved && <Star className="w-4 h-4 text-amber-300" />}
+                </div>
+                <p className="text-white/90 text-sm">{summaryMessage}</p>
+                {improved && <p className="text-white/70 text-xs mt-1">Keep up the great work and continue practicing!</p>}
+              </div>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  };
+
+  return (
+    <div>
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 mb-6 flex items-center gap-4 flex-wrap">
+        <Users className="w-5 h-5 text-indigo-500 flex-shrink-0" />
+        <span className="text-sm font-semibold text-gray-700">Select Student:</span>
+        <select
+          value={selectedId}
+          onChange={e => setSelectedId(e.target.value)}
+          className="border border-gray-200 rounded-xl px-4 py-2 text-sm text-gray-700 focus:outline-none focus:border-indigo-400 bg-white min-w-[220px]"
+        >
+          <option value="">— Choose a student —</option>
+          {students.map(s => (
+            <option key={s.id} value={s.id}>{s.name} ({s.classCode})</option>
+          ))}
+        </select>
+      </div>
+
+      {!selectedId && (
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 py-20 text-center">
+          <FileText className="w-14 h-14 text-gray-200 mx-auto mb-4" />
+          <p className="text-gray-400 font-semibold">Select a student to view their report</p>
+        </div>
+      )}
+
+      {selectedId && loading && (
+        <div className="flex items-center justify-center py-20">
+          <Loader2 className="w-8 h-8 animate-spin" style={{ color: '#5C35A0' }} />
+        </div>
+      )}
+
+      {selectedId && !loading && !testData && (
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 py-20 text-center">
+          <Trophy className="w-14 h-14 text-gray-200 mx-auto mb-4" />
+          <p className="text-gray-500 font-semibold text-lg mb-1">No Test Report Available</p>
+          <p className="text-gray-400 text-sm">{selectedStudent?.name} has not completed both the Pre-Test and Post-Test yet.</p>
+        </div>
+      )}
+
+      {selectedId && !loading && testData && renderReport()}
+    </div>
+  );
+}
+
 // ─── Main export ──────────────────────────────────────────────────────────────
 
 export function TeacherDashboard() {
@@ -1009,14 +1354,16 @@ export function TeacherDashboard() {
         <div className="bg-white border-b border-gray-100 px-8 py-4 flex items-center justify-between flex-wrap gap-3">
           <div>
             <h1 className="text-xl font-bold text-gray-800">
-              {activeTab === 'overview' ? 'Class Overview' : activeTab === 'heatmap' ? 'Misconception Heatmap' : "Students' Practice Progress"}
+              {activeTab === 'overview' ? 'Class Overview' : activeTab === 'heatmap' ? 'Misconception Heatmap' : activeTab === 'practice' ? "Students' Practice Progress" : "Student Report"}
             </h1>
             <p className="text-gray-400 text-sm">
               {activeTab === 'overview'
                 ? 'Pre-test and post-test results for all students'
                 : activeTab === 'heatmap'
                 ? 'Error frequency by student and misconception type'
-                : 'Select a student to view their practice session history'}
+                : activeTab === 'practice'
+                ? 'Select a student to view their practice session history'
+                : "View a student's My Report summary"}
             </p>
           </div>
           <button
@@ -1038,6 +1385,9 @@ export function TeacherDashboard() {
           )}
           {activeTab === 'practice' && (
             <PracticeProgressTab students={students} />
+          )}
+          {activeTab === 'report' && (
+            <StudentReportTab students={students} />
           )}
         </div>
       </div>
