@@ -1,12 +1,11 @@
 import { create } from 'zustand';
-import type { MisconceptionType } from '../lib/misconceptionDetection';
 
 export interface QuizAnswer {
   questionId: number;
   studentNumerator: number | null;
   studentDenominator: number | null;
   isCorrect: boolean;
-  misconceptionType: MisconceptionType;
+  misconceptionTypes: string[];
   timeTakenMs: number;
 }
 

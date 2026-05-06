@@ -3,7 +3,8 @@ import { AlertCircle, CheckCircle, XCircle, ArrowRight, Loader2 } from 'lucide-r
 import { Fraction } from './Fraction';
 import { StepProgressBar } from './StepProgressBar';
 import { useQuizStore } from '../store/quizStore';
-import { detectMisconception, type MisconceptionType } from '../lib/misconceptionDetection';
+import { detectMisconceptions } from '../lib/misconceptionDetection';
+import { aggregateMisconceptions, buildMisconceptionProfile } from '../lib/misconceptionProfile';
 import { PRE_TEST_QUESTIONS, POST_TEST_QUESTIONS, POST_TEST_ORDER, type QuizQuestion } from '../data/questions';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -20,7 +21,8 @@ interface SavedAnswer {
   studentNumerator: number;
   studentDenominator: number;
   isCorrect: boolean;
-  misconceptionType: string | null;
+  /** All detected misconception labels for this answer ([] when correct). */
+  misconceptionTypes: string[];
   timeTakenMs: number;
 }
 
@@ -96,7 +98,6 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
   const headerColor = mode === 'pre' ? '#5C35A0' : '#F5A623';
   const progressPct = totalQuestions > 0 ? Math.round((questionIndex / totalQuestions) * 100) : 0;
 
-  // Render a number in display form: whole number, fraction, or mixed number
   const renderDisplayNumber = (d: { whole: number; numerator: number; denominator: number }) => {
     const isWholeOnly = d.whole > 0 && d.numerator === 0;
     const isFractionOnly = d.whole === 0 && d.numerator > 0;
@@ -107,19 +108,12 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
     if (isFractionOnly) {
       return <Fraction numerator={d.numerator} denominator={d.denominator} size="xl" color="text-indigo-600" />;
     }
-    // Mixed number
     return (
       <div className="flex items-center gap-1.5">
         <span className="text-4xl font-bold text-indigo-600">{d.whole}</span>
         <Fraction numerator={d.numerator} denominator={d.denominator} size="xl" color="text-indigo-600" />
       </div>
     );
-  };
-
-  const gcd = (a: number, b: number): number => {
-    a = Math.abs(a); b = Math.abs(b);
-    while (b) { const t = b; b = a % b; a = t; }
-    return a;
   };
 
   const handleSubmit = () => {
@@ -131,7 +125,6 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
     const hasNum = nStr !== '';
     const hasDen = dStr !== '';
 
-    // Must enter at least a whole number, or both numerator and denominator
     if (!hasWhole && !hasNum) {
       setInputError('Please enter an answer (whole number, fraction, or mixed number).');
       return;
@@ -157,7 +150,6 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
       setInputError('Denominator cannot be zero.');
       return;
     }
-    // Fraction part of a mixed number must be proper (numerator < denominator)
     if (w > 0 && n > 0 && n >= d) {
       setInputError('The fraction part of a mixed number must have numerator < denominator (e.g. 3 and 5/8, not 3 and 13/8).');
       return;
@@ -165,51 +157,41 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
 
     setInputError('');
 
-    // Convert to improper fraction: (whole × denominator + numerator) / denominator
+    // Convert to improper fraction
     const studentAnswer = { numerator: w * d + n, denominator: d };
     const correctAnswer = currentQuestion.correctAnswer;
 
-    // ── Strictness checks ──────────────────────────────────────────────────────
-    // Is the student's answer equivalent to the correct answer?
-    const isEquivalent =
-      studentAnswer.numerator * correctAnswer.denominator ===
-      studentAnswer.denominator * correctAnswer.numerator;
+    // Run full multi-label misconception detection with display context
+    const questionCtx = {
+      fraction1: currentQuestion.fraction1,
+      fraction2: currentQuestion.fraction2,
+      correctAnswer,
+      display1: currentQuestion.display1,
+      display2: currentQuestion.display2,
+    };
+
+    const detectedTypes = detectMisconceptions(studentAnswer, questionCtx);
 
     let finalIsCorrect: boolean;
-    let finalMisconceptionType: MisconceptionType;
+    let finalMisconceptionTypes: string[];
 
-    if (isEquivalent) {
-      // Must be fully simplified (GCD = 1)
-      const g = gcd(studentAnswer.numerator, studentAnswer.denominator);
-      if (g > 1) {
+    if (detectedTypes.length === 0) {
+      // Answer is equivalent and fully simplified — check presentation form
+      const needsMixedForm =
+        correctAnswer.numerator > correctAnswer.denominator &&
+        correctAnswer.denominator > 1;
+      if (needsMixedForm && w === 0) {
+        // Student gave an improper fraction instead of a mixed number
         finalIsCorrect = false;
-        finalMisconceptionType = 'unsimplified';
+        finalMisconceptionTypes = ['other'];
       } else {
-        // If the correct answer is an improper fraction (not a whole number),
-        // the student must enter it as a mixed number.
-        const needsMixedForm =
-          correctAnswer.numerator > correctAnswer.denominator &&
-          correctAnswer.denominator > 1;
-        if (needsMixedForm && w === 0) {
-          // Student gave an improper fraction instead of a mixed number
-          finalIsCorrect = false;
-          finalMisconceptionType = 'other';
-        } else {
-          finalIsCorrect = true;
-          finalMisconceptionType = null;
-        }
+        finalIsCorrect = true;
+        finalMisconceptionTypes = [];
       }
     } else {
-      // Wrong answer — classify the misconception
-      const result = detectMisconception(studentAnswer, {
-        fraction1: currentQuestion.fraction1,
-        fraction2: currentQuestion.fraction2,
-        correctAnswer,
-      });
       finalIsCorrect = false;
-      finalMisconceptionType = result.type ?? 'other';
+      finalMisconceptionTypes = detectedTypes;
     }
-    // ──────────────────────────────────────────────────────────────────────────
 
     setIsCorrect(finalIsCorrect);
     setSubmitted(true);
@@ -221,7 +203,7 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
       studentNumerator: studentAnswer.numerator,
       studentDenominator: studentAnswer.denominator,
       isCorrect: finalIsCorrect,
-      misconceptionType: finalMisconceptionType,
+      misconceptionTypes: finalMisconceptionTypes,
     });
 
     savedAnswers.current.push({
@@ -230,7 +212,7 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
       studentNumerator: studentAnswer.numerator,
       studentDenominator: studentAnswer.denominator,
       isCorrect: finalIsCorrect,
-      misconceptionType: finalMisconceptionType,
+      misconceptionTypes: finalMisconceptionTypes,
       timeTakenMs,
     });
   };
@@ -239,6 +221,12 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
     if (!student) return;
     try {
       const score = savedAnswers.current.filter(a => a.isCorrect).length;
+
+      // Build misconception profile for the completed test session
+      const allTypes = savedAnswers.current.map(a => a.misconceptionTypes);
+      const misconceptionCounts = aggregateMisconceptions(allTypes);
+      const misconceptionProfile = buildMisconceptionProfile(misconceptionCounts);
+
       const { data: session } = await supabase
         .from('test_sessions')
         .insert({
@@ -262,10 +250,17 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
           student_numerator: a.studentNumerator,
           student_denominator: a.studentDenominator,
           is_correct: a.isCorrect,
-          misconception_type: a.misconceptionType,
+          // Primary type stored for backward compat with existing reporting UI.
+          // Profile aggregation uses the full misconceptionTypes array in memory.
+          misconception_type: a.misconceptionTypes[0] ?? null,
           time_taken_ms: a.timeTakenMs,
         }))
       );
+
+      // Log the profile for diagnostic analysis (can be stored to a profile table if schema allows)
+      if (Object.keys(misconceptionProfile).length > 0) {
+        console.info(`[${mode}-test] misconception profile:`, misconceptionProfile);
+      }
     } catch (err) {
       console.error('Failed to save test results to Supabase:', err);
     }
@@ -410,13 +405,6 @@ export function TestMode({ mode, onComplete }: TestModeProps) {
                   <span className="text-xs text-gray-400">fraction (opt.)</span>
                 </div>
               </div>
-
-              {/* Input hint */}
-              {!submitted && (
-                <p className="text-center text-gray-400 text-xs">
-                  {/* e.g. whole number → Whole only &nbsp;|&nbsp; fraction → Num/Den only &nbsp;|&nbsp; mixed → all three */}
-                </p>
-              )}
 
               {inputError && (
                 <p className="text-center text-red-500 text-xs">{inputError}</p>

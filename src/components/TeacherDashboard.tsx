@@ -4,6 +4,7 @@ import {
   Calculator, Download, X, ChevronUp, ChevronDown,
   AlertTriangle, TrendingUp, Star, FileText,
   Brain, Loader2, Activity, Trophy, Target, Calendar,
+  CheckCircle, XCircle,
 } from 'lucide-react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -12,7 +13,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { MockStudent } from '../data/mockTeacherData';
 import { supabase } from '../lib/supabase';
-import type { Session, SessionAnswer } from '../lib/supabase';
+import type { Session, SessionAnswer, TestQuestion } from '../lib/supabase';
 import type { MisconceptionType } from '../lib/misconceptionTypes';
 import { MISCONCEPTION_LABELS, MISCONCEPTION_TYPES_LIST, MISCONCEPTION_COLORS } from '../lib/misconceptionTypes';
 
@@ -31,6 +32,24 @@ function getTopMisconception(counts: MockStudent['misconceptionCounts']): string
   return top && top[1] > 0
     ? (MISCONCEPTION_LABELS[top[0] as NonNullable<MisconceptionType>] ?? top[0])
     : '—';
+}
+
+// ─── Local types ─────────────────────────────────────────────────────────────
+
+interface EnrichedTestAnswer {
+  questionNum: number;
+  questionId: string | null;
+  studentNumerator: number | null;
+  studentDenominator: number | null;
+  isCorrect: boolean;
+  misconceptionType: string | null;
+  testType: 'pre' | 'post';
+}
+
+function formatFraction(num: number | null, den: number | null): string {
+  if (num === null || den === null) return '—';
+  if (den === 1) return String(num);
+  return `${num}/${den}`;
 }
 
 // ─── CSV export ──────────────────────────────────────────────────────────────
@@ -186,6 +205,85 @@ function OverviewCards({ students }: { students: MockStudent[] }) {
   );
 }
 
+// ─── Question Breakdown Table ─────────────────────────────────────────────────
+
+interface QuestionBreakdownTableProps {
+  answers: EnrichedTestAnswer[];
+  testQuestions: TestQuestion[];
+}
+
+function QuestionBreakdownTable({ answers, testQuestions }: QuestionBreakdownTableProps) {
+  const questionById = React.useMemo(
+    () => Object.fromEntries(testQuestions.map(q => [q.id, q])),
+    [testQuestions],
+  );
+  const questionByOrder = React.useMemo(
+    () => Object.fromEntries(testQuestions.map(q => [q.sort_order, q])),
+    [testQuestions],
+  );
+
+  const sorted = [...answers].sort((a, b) => a.questionNum - b.questionNum);
+
+  return (
+    <div className="overflow-x-auto rounded-xl border border-gray-100">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="bg-gray-50 text-gray-400 font-semibold uppercase tracking-wide text-[10px]">
+            <th className="px-2 py-2 text-center w-6">Q</th>
+            <th className="px-2 py-2 text-center">Student</th>
+            <th className="px-2 py-2 text-center">Correct</th>
+            <th className="px-2 py-2 text-left">Misconception</th>
+            <th className="px-2 py-2 text-center w-7"></th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-50">
+          {sorted.map(a => {
+            const tq = a.questionId ? questionById[a.questionId] : questionByOrder[a.questionNum];
+            const studentAns = formatFraction(a.studentNumerator, a.studentDenominator);
+            const correctAns = tq
+              ? formatFraction(tq.correct_numerator, tq.correct_denominator)
+              : '—';
+            const mType = a.misconceptionType as NonNullable<MisconceptionType> | null;
+            const label = a.isCorrect
+              ? null
+              : mType
+                ? (MISCONCEPTION_LABELS[mType] ?? a.misconceptionType)
+                : 'Other';
+            const badgeColor = mType && !a.isCorrect
+              ? (MISCONCEPTION_COLORS[mType] ?? '#6b7280')
+              : null;
+
+            return (
+              <tr key={`${a.testType}-${a.questionNum}`} className={!a.isCorrect ? 'bg-red-50/30' : ''}>
+                <td className="px-2 py-2 text-center font-bold text-gray-500">{a.questionNum}</td>
+                <td className="px-2 py-2 text-center font-mono font-semibold text-gray-700">{studentAns}</td>
+                <td className="px-2 py-2 text-center font-mono text-gray-400">{correctAns}</td>
+                <td className="px-2 py-2">
+                  {label ? (
+                    <span
+                      className="inline-block px-1.5 py-0.5 rounded text-white text-[10px] font-semibold leading-tight"
+                      style={{ backgroundColor: badgeColor ?? '#6b7280' }}
+                    >
+                      {label}
+                    </span>
+                  ) : (
+                    <span className="text-gray-300 text-[10px]">correct</span>
+                  )}
+                </td>
+                <td className="px-2 py-2 text-center">
+                  {a.isCorrect
+                    ? <CheckCircle className="w-3.5 h-3.5 text-green-500 mx-auto" />
+                    : <XCircle className="w-3.5 h-3.5 text-red-400 mx-auto" />}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // ─── Individual Student Panel ─────────────────────────────────────────────────
 
 interface StudentPanelProps {
@@ -193,10 +291,18 @@ interface StudentPanelProps {
   note: string;
   onNoteChange: (v: string) => void;
   onClose: () => void;
+  studentAnswers: EnrichedTestAnswer[];
+  testQuestions: TestQuestion[];
 }
 
-function StudentPanel({ student, note, onNoteChange, onClose }: StudentPanelProps) {
+function StudentPanel({ student, note, onNoteChange, onClose, studentAnswers, testQuestions }: StudentPanelProps) {
   const isOpen = student !== null;
+  const preAnswers = studentAnswers
+    .filter(a => a.testType === 'pre')
+    .sort((a, b) => a.questionNum - b.questionNum);
+  const postAnswers = studentAnswers
+    .filter(a => a.testType === 'post')
+    .sort((a, b) => a.questionNum - b.questionNum);
 
   return (
     <>
@@ -269,6 +375,28 @@ function StudentPanel({ student, note, onNoteChange, onClose }: StudentPanelProp
                   );
                 })}
               </div>
+
+              {/* Per-question breakdown */}
+              {(preAnswers.length > 0 || postAnswers.length > 0) && (
+                <div className="mb-6">
+                  <h4 className="font-bold text-gray-700 text-sm mb-3 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-indigo-400" />
+                    Question Breakdown
+                  </h4>
+                  {preAnswers.length > 0 && (
+                    <div className="mb-4">
+                      <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">Pre-Test</p>
+                      <QuestionBreakdownTable answers={preAnswers} testQuestions={testQuestions} />
+                    </div>
+                  )}
+                  {postAnswers.length > 0 && (
+                    <div>
+                      <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">Post-Test</p>
+                      <QuestionBreakdownTable answers={postAnswers} testQuestions={testQuestions} />
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Teacher note */}
               <h4 className="font-bold text-gray-700 text-sm mb-2">Teacher Notes (private)</h4>
@@ -724,6 +852,8 @@ export function TeacherDashboard() {
   const [teacherNotes, setTeacherNotes] = useState<Record<string, string>>({});
   const [students, setStudents] = useState<MockStudent[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(true);
+  const [testQuestions, setTestQuestions] = useState<TestQuestion[]>([]);
+  const [studentAnswersMap, setStudentAnswersMap] = useState<Record<string, EnrichedTestAnswer[]>>({});
 
   useEffect(() => {
     if (!teacher) return;
@@ -759,11 +889,21 @@ export function TeacherDashboard() {
       const allSessions = testSessions ?? [];
       const sessionIds = allSessions.map(s => s.id);
 
-      const { data: testAnswers } = sessionIds.length > 0
-        ? await supabase.from('test_answers').select('*').in('session_id', sessionIds)
-        : { data: [] };
+      const [testAnswersResult, testQuestionsResult] = await Promise.all([
+        sessionIds.length > 0
+          ? supabase.from('test_answers').select('*').in('session_id', sessionIds)
+          : Promise.resolve({ data: [] as any[] }),
+        supabase.from('test_questions').select('*').eq('is_active', true).order('sort_order'),
+      ]);
 
-      const allAnswers = testAnswers ?? [];
+      const allAnswers = testAnswersResult.data ?? [];
+      const allTestQuestions = (testQuestionsResult.data ?? []) as TestQuestion[];
+      setTestQuestions(allTestQuestions);
+
+      const sessionTypeMap: Record<string, 'pre' | 'post'> = {};
+      allSessions.forEach((s: any) => { sessionTypeMap[s.id] = s.test_type; });
+
+      const answersMap: Record<string, EnrichedTestAnswer[]> = {};
 
       const mapped: MockStudent[] = studentsData.map(student => {
         const studentSessions = allSessions.filter(s => s.student_id === student.id);
@@ -777,8 +917,24 @@ export function TeacherDashboard() {
         const preScore = preSessions[0]?.score ?? 0;
         const postScore = postSessions[0]?.score ?? 0;
 
+        // For breakdown table: answers from the most recent pre and post session only
+        const latestSessionIds = new Set<string>();
+        if (preSessions[0]) latestSessionIds.add(preSessions[0].id);
+        if (postSessions[0]) latestSessionIds.add(postSessions[0].id);
+        answersMap[student.id] = allAnswers
+          .filter((a: any) => latestSessionIds.has(a.session_id))
+          .map((a: any) => ({
+            questionNum: a.question_num,
+            questionId: a.question_id ?? null,
+            studentNumerator: a.student_numerator ?? null,
+            studentDenominator: a.student_denominator ?? null,
+            isCorrect: a.is_correct,
+            misconceptionType: a.misconception_type ?? null,
+            testType: sessionTypeMap[a.session_id] ?? 'pre',
+          }));
+
         const studentSessionIds = new Set(studentSessions.map(s => s.id));
-        const studentAnswers = allAnswers.filter(a => studentSessionIds.has(a.session_id));
+        const studentAnswers = allAnswers.filter((a: any) => studentSessionIds.has(a.session_id));
 
         const misconceptionCounts: MockStudent['misconceptionCounts'] = {
           adding_fractions: 0,
@@ -816,6 +972,7 @@ export function TeacherDashboard() {
       });
 
       setStudents(mapped);
+      setStudentAnswersMap(answersMap);
       setLoadingStudents(false);
     };
 
@@ -890,6 +1047,8 @@ export function TeacherDashboard() {
         note={selectedStudent ? (teacherNotes[selectedStudent.id] ?? '') : ''}
         onNoteChange={handleNoteChange}
         onClose={() => setSelectedStudent(null)}
+        studentAnswers={selectedStudent ? (studentAnswersMap[selectedStudent.id] ?? []) : []}
+        testQuestions={testQuestions}
       />
     </div>
   );
