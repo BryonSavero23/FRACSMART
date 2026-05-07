@@ -11,7 +11,6 @@ import {
   ResponsiveContainer, BarChart, Bar, Cell,
 } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
-import { MockStudent } from '../data/mockTeacherData';
 import { supabase } from '../lib/supabase';
 import type { Session, SessionAnswer, TestQuestion, TestSession, TestAnswer } from '../lib/supabase';
 import type { MisconceptionType } from '../lib/misconceptionTypes';
@@ -20,15 +19,28 @@ import { buildMisconceptionProfile } from '../lib/misconceptionProfile';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+interface Student {
+  id: string;
+  name: string;
+  classCode: string;
+  preScore: number;
+  postScore: number;
+  topMisconception: string;
+  misconceptionCounts: Record<NonNullable<MisconceptionType>, number>;
+  status: 'Improved' | 'Needs Attention' | 'Not Started';
+  isAtRisk: boolean;
+  teacherNote: string;
+}
+
 type Tab = 'overview' | 'heatmap' | 'practice' | 'report';
 
-function getStatus(pre: number, post: number): MockStudent['status'] {
+function getStatus(pre: number, post: number): Student['status'] {
   if (pre === 0 && post === 0) return 'Not Started';
   if (post > pre) return 'Improved';
   return 'Needs Attention';
 }
 
-function getTopMisconception(counts: MockStudent['misconceptionCounts']): string {
+function getTopMisconception(counts: Student['misconceptionCounts']): string {
   const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
   return top && top[1] > 0
     ? (MISCONCEPTION_LABELS[top[0] as NonNullable<MisconceptionType>] ?? top[0])
@@ -55,7 +67,7 @@ function formatFraction(num: number | null, den: number | null): string {
 
 // ─── CSV export ──────────────────────────────────────────────────────────────
 
-function downloadCSV(students: MockStudent[]) {
+function downloadCSV(students: Student[]) {
   const headers = [
     'Name', 'Class', 'Pre-Test Score', 'Post-Test Score', 'Improvement',
     'Top Misconception', 'Status', 'Additive Interference', 'Whole Number Bias',
@@ -161,8 +173,8 @@ function TeacherSidebar({ activeTab, setActiveTab, onLogout, teacherName }: Teac
 
 // ─── Status Badge ─────────────────────────────────────────────────────────────
 
-function StatusBadge({ status }: { status: MockStudent['status'] }) {
-  const styles: Record<MockStudent['status'], string> = {
+function StatusBadge({ status }: { status: Student['status'] }) {
+  const styles: Record<Student['status'], string> = {
     'Improved': 'bg-green-100 text-green-700',
     'Needs Attention': 'bg-orange-100 text-orange-700',
     'Not Started': 'bg-gray-100 text-gray-500',
@@ -176,7 +188,7 @@ function StatusBadge({ status }: { status: MockStudent['status'] }) {
 
 // ─── Class Overview Cards ─────────────────────────────────────────────────────
 
-function OverviewCards({ students }: { students: MockStudent[] }) {
+function OverviewCards({ students }: { students: Student[] }) {
   const active = students.filter(s => s.preScore > 0 && s.postScore > 0);
   const total = students.length;
   const avgPre = active.length ? Math.round(active.reduce((s, x) => s + x.preScore, 0) / active.length * 100 / 8) : 0;
@@ -289,7 +301,7 @@ function QuestionBreakdownTable({ answers, testQuestions }: QuestionBreakdownTab
 // ─── Individual Student Panel ─────────────────────────────────────────────────
 
 interface StudentPanelProps {
-  student: MockStudent | null;
+  student: Student | null;
   note: string;
   onNoteChange: (v: string) => void;
   onClose: () => void;
@@ -435,8 +447,8 @@ function StudentPanel({ student, note, onNoteChange, onClose, studentAnswers, te
 // ─── Overview Tab ─────────────────────────────────────────────────────────────
 
 interface OverviewTabProps {
-  students: MockStudent[];
-  onSelectStudent: (s: MockStudent) => void;
+  students: Student[];
+  onSelectStudent: (s: Student) => void;
 }
 
 function OverviewTab({ students, onSelectStudent }: OverviewTabProps) {
@@ -539,7 +551,7 @@ function OverviewTab({ students, onSelectStudent }: OverviewTabProps) {
 
 // ─── Heatmap Tab ──────────────────────────────────────────────────────────────
 
-function HeatmapTab({ students }: { students: MockStudent[] }) {
+function HeatmapTab({ students }: { students: Student[] }) {
   const active = students.filter(s => s.preScore > 0 || s.postScore > 0);
 
   const getCellStyle = (count: number, color: string): React.CSSProperties => {
@@ -621,7 +633,7 @@ function HeatmapTab({ students }: { students: MockStudent[] }) {
 // ─── Practice Progress Tab ───────────────────────────────────────────────────
 
 interface PracticeProgressTabProps {
-  students: MockStudent[];
+  students: Student[];
 }
 
 function PracticeProgressTab({ students }: PracticeProgressTabProps) {
@@ -897,7 +909,7 @@ function ReportStatCard({ icon, iconBg, title, pre, post, delta, deltaPositive }
 }
 
 interface StudentReportTabProps {
-  students: MockStudent[];
+  students: Student[];
 }
 
 function StudentReportTab({ students }: StudentReportTabProps) {
@@ -1209,9 +1221,9 @@ function StudentReportTab({ students }: StudentReportTabProps) {
 export function TeacherDashboard() {
   const { teacher, logout } = useAuth();
   const [activeTab, setActiveTab] = useState<Tab>('overview');
-  const [selectedStudent, setSelectedStudent] = useState<MockStudent | null>(null);
+  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [teacherNotes, setTeacherNotes] = useState<Record<string, string>>({});
-  const [students, setStudents] = useState<MockStudent[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(true);
   const [testQuestions, setTestQuestions] = useState<TestQuestion[]>([]);
   const [studentAnswersMap, setStudentAnswersMap] = useState<Record<string, EnrichedTestAnswer[]>>({});
@@ -1266,7 +1278,7 @@ export function TeacherDashboard() {
 
       const answersMap: Record<string, EnrichedTestAnswer[]> = {};
 
-      const mapped: MockStudent[] = studentsData.map(student => {
+      const mapped: Student[] = studentsData.map(student => {
         const studentSessions = allSessions.filter(s => s.student_id === student.id);
         const preSessions = studentSessions
           .filter(s => s.test_type === 'pre')
@@ -1297,7 +1309,7 @@ export function TeacherDashboard() {
         const studentSessionIds = new Set(studentSessions.map(s => s.id));
         const studentAnswers = allAnswers.filter((a: any) => studentSessionIds.has(a.session_id));
 
-        const misconceptionCounts: MockStudent['misconceptionCounts'] = {
+        const misconceptionCounts: Student['misconceptionCounts'] = {
           adding_fractions: 0,
           whole_number_bias: 0,
           denominator_only: 0,
